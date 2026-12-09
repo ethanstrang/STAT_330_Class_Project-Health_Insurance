@@ -1,0 +1,161 @@
+---
+title: "Analyzing Medical Insurance Costs with Cross-Validation"
+subtitle: "Evaluating how individual characteristics help predict medical insurance charges"
+author: "Bryce Bake, Colin Hunsaker, Ethan Strang"
+date: last-modified
+description: "A regression-based analysis of medical insurance charges using model comparisons and cross-validation."
+---
+
+**Narrative word count:**
+
+## The question
+
+Medical insurance charges can vary substantially from one individual to another, making accurate cost predictions important for insurance analysts and actuaries. Understanding which individual characteristics are most useful for predicting these charges could help insurance professionals develop more informed estimates of medical expenses. Our research question is: **How well can age, sex, BMI, number of children, smoking status, and geographic region predict individual medical insurance charges?**
+
+We use a dataset obtained from [Kaggle's Medical Insurance Cost Dataset](https://www.kaggle.com/datasets/mosapabdelghany/medical-insurance-cost-dataset/data), containing 1,338 individual observations. Each observation represents one individual, and our response variable is `charges`, measured in US dollars. Our predictors include age, sex, BMI, number of children, smoking status, and region. One important limitation is that the dataset does not provide a clearly documented sampling process. Therefore, its results may not represent the broader US population or all insurance policyholders. Our goal is to evaluate predictive relationships, not establish that these characteristics cause higher insurance charges.
+
+## What the baseline shows
+
+We begin with a multiple linear regression model using all six candidate predictors: age, sex, BMI, number of children, smoking status, and geographic region. This provides a straightforward starting point for examining how each characteristic is associated with insurance charges while holding the other predictors constant. The model is useful because its coefficients are relatively easy to interpret and provide a benchmark for evaluating more advanced approaches. We are particularly interested in smoking status, age, and BMI because these characteristics may have important relationships with individual medical costs.
+
+```{r}
+library(tidyverse)
+library(car)
+library(lmtest)
+library(rsample)
+
+insurance_data <- read.csv("insurance.csv")
+
+baseline_model <- lm(charges ~ age + sex + bmi + children + smoker + region, data = insurance_data)
+resid_baseline <- residuals(baseline_model)
+
+summary(baseline_model)
+confint(baseline_model)
+```
+
+The baseline model explains approximately 75.1% of the variation in medical insurance charges (R² = 0.7509). Smoking status has the largest estimated association with charges. Holding the other predictors constant, smokers have predicted charges approximately \$23,849 higher than nonsmokers, with a 95% confidence interval from \$23,038 to \$24,659. Age and BMI also have positive associations with predicted charges, with each additional year of age associated with approximately \$257 higher charges and each additional BMI unit associated with approximately \$339 higher charges. In contrast, sex does not show a statistically significant association with charges in this model (p = 0.693).
+
+```{r}
+# Diagnostic Plots
+par(mfrow = c(2, 2))
+
+# Residuals vs. Fitted Values
+plot(baseline_model, which = 1)
+
+# Normal Q-Q Plot
+plot(baseline_model, which = 2)
+
+# Histogram (AI help to make it beautiful)
+hist(resid_baseline,
+     breaks = 35,
+     probability = TRUE,
+     main = "Histogram of Model Residuals",
+     xlab = "Residuals",
+     ylab = "Density",
+     col = "royalblue",
+     border = "white")
+
+curve(dnorm(x,
+            mean = mean(resid_baseline),
+            sd = sd(resid_baseline)),
+      add = TRUE,
+      lwd = 2)
+
+# Scale Location Plot
+plot(baseline_model, which = 3)
+
+par(mfrow = c(1, 1))
+
+
+# Shapiro-Wilk Test
+shapiro.test(resid_baseline)
+
+#Breusch-Pagan Test
+bptest(baseline_model)
+```
+
+We examined several diagnostic plots and statistical tests to evaluate the assumptions of our baseline regression model. The residuals versus fitted values plot revealed distinct patterns rather than random scatter around zero. In particular, two bands of observations appeared among individuals with higher predicted charges, suggesting that the model tends to overestimate charges for some individuals and underestimate them for others. The residuals versus predictor plots also showed noticeable patterns involving BMI, suggesting that a single linear relationship may not adequately describe its association with charges.
+
+We also evaluated the normality of the residuals. The histogram showed right skewness, and the Q-Q plot showed substantial departures from the normal reference line. The Shapiro-Wilk test supported this finding, providing strong evidence that the residuals are not normally distributed.
+
+Finally, the scale-location plot suggested that residual variability changes across fitted values. The Breusch-Pagan test confirmed evidence of unequal error variance. Overall, these diagnostics indicate that the baseline model does not fully capture the structure of the data. The patterns involving BMI and smoking status motivate our investigation of a BMI-by-smoking interaction in the next model.
+
+## Going beyond the baseline
+
+**Use two STAT 330 method families. Give each part a descriptive heading that states the question or finding, not an assignment label. Explain why you chose each method, how you checked it, and what it adds to the answer.**
+
+### **1. Does the relationship between BMI and insurance charges depend on smoking status?**
+
+```{r}
+interaction_model <- lm(
+  charges ~ age + sex + bmi * smoker + children + region,
+  data = insurance_data)
+
+summary(interaction_model)
+anova(baseline_model, interaction_model)
+
+par(mfrow = c(1, 2))
+plot(interaction_model, which = 1)
+plot(interaction_model, which = 3)
+par(mfrow = c(1, 1))
+
+bptest(interaction_model)
+```
+
+Because our baseline diagnostic plots suggested that BMI and smoking status might be related to the patterns in our residuals, we investigated a BMI-by-smoking interaction. This allows the relationship between BMI and insurance charges to differ between smokers and nonsmokers. The interaction was highly significant (p \< 0.001), indicating that the relationship between BMI and charges differs between the two groups. For nonsmokers, each additional BMI unit was associated with approximately \$24 higher predicted charges, compared with approximately \$1,467 for smokers. We evaluated the improvement using an ANOVA comparison, which showed that adding the interaction significantly improved model fit (p \< 0.001). The model's R² also increased from 0.751 to 0.841. Finally, the Breusch-Pagan test showed no significant evidence of unequal residual variance in the interaction model (p = 0.343). These results suggest that accounting for the relationship between BMI and smoking status better captures differences in insurance charges.
+
+### **How well does our model predict insurance charges for individuals it hasn't seen before?**
+
+```{r}
+
+set.seed(67)
+
+folds <- vfold_cv(insurance_data, v = 10, repeats = 5)
+
+cv_results <- data.frame(
+  Baseline = numeric(),
+  Interaction = numeric())
+
+for (i in 1:nrow(folds)) {
+  
+  train_data <- analysis(folds$splits[[i]])
+  test_data <- assessment(folds$splits[[i]])
+  
+  baseline_fit <- lm(charges ~ age + sex + bmi + children + smoker + region, data = train_data)
+  interaction_fit <- lm(charges ~ age + sex + bmi * smoker + children + region, data = train_data)
+  
+  baseline_predictions <- predict(baseline_fit, newdata = test_data)
+  interaction_predictions <- predict(interaction_fit, newdata = test_data)
+  
+  baseline_rmse <- sqrt(mean((test_data$charges - baseline_predictions)^2))
+  
+  interaction_rmse <- sqrt(mean((test_data$charges - interaction_predictions)^2))
+  
+  cv_results[i, ] <- c(baseline_rmse, interaction_rmse)
+}
+
+colMeans(cv_results)
+```
+
+We evaluated predictive performance using repeated 10-fold cross-validation, which tested each model on observations not used to fit it. The interaction model had an average RMSE of \$4,838, compared with \$6,070 for the baseline model. This represents an approximately 20.3% reduction in prediction error, suggesting that including the BMI-by-smoking interaction improves the model's ability to predict insurance charges for new individuals.
+
+## A new direction with AI
+
+**Explain the need revealed by your preliminary course-based work, the extension you implemented with AI support, and what it contributes to the same research question. Show its substantive result on this page and summarize your independent checks. If the extension is an untaught comparator, evaluate it against the core course-based model. Link to the AI-use record instead of placing a transcript here.**
+
+```{r}
+# Implement the verified extension or show its most useful result.
+```
+
+Details are in the [AI-use record](ai-use.qmd).
+
+## What this means
+
+**Answer the research question directly. Distinguish statistical evidence from practical importance, state the most consequential limitations, and suggest one sensible next step. Avoid causal claims unless the study design supports them.**
+
+## Data and code
+
+- **Data:** Replace with a working source link or citation and any brief acquisition note needed to reproduce the project.
+- **Repository:** Replace with your repository URL.
+- [AI-use record](ai-use.qmd)
+- **Other sources:** Cite package documentation, articles, code, and other sources that materially informed the work.
