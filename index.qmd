@@ -6,7 +6,7 @@ date: last-modified
 description: "A regression-based analysis of medical insurance charges using model comparisons and cross-validation."
 ---
 
-**Narrative word count:** 848
+**Narrative word count:** 
 
 ## The question
 
